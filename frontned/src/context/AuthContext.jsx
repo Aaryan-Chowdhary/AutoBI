@@ -1,5 +1,8 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { api } from '../lib/api';
+import { auth, signOut } from '../firebase';
+
+const MASTER_EMAIL = 'swapnaaaryanchowdhary@gmail.com';
 
 const AuthContext = createContext(null);
 
@@ -118,19 +121,28 @@ export function AuthProvider({ children }) {
     }
   };
 
-  const logout = () => {
+  const logout = async () => {
     localStorage.removeItem('autobi_token');
     setUser(null);
+    try {
+      await signOut(auth);
+    } catch {
+      // Ignore if not signed in via Firebase
+    }
   };
 
-  // Plan-based access: user is Pro if their plan is 'pro' in the database
-  const isPro = user?.plan === 'pro';
-  const isAdmin = isPro; // Backward compatibility alias
+  const isMaster =
+    user?.role === 'master' ||
+    user?.email?.toLowerCase() === MASTER_EMAIL;
+
+  // Plan-based access: Master always has full Pro+ access
+  const isPro = isMaster || user?.plan === 'pro';
+  const isAdmin = isPro; // Backward compatibility alias for Pro features
 
   return (
     <AuthContext.Provider value={{
       user, setUser, loading, login, loginWithFirebase, register, sendOtp, verifyOtp,
-      resetPasswordOtp, verifyResetPassword, logout, isPro, isAdmin
+      resetPasswordOtp, verifyResetPassword, logout, isPro, isMaster, isAdmin
     }}>
       {!loading && children}
     </AuthContext.Provider>

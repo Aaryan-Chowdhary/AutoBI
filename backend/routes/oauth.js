@@ -8,8 +8,35 @@ import path from 'path';
 import fs from 'fs';
 import bcrypt from 'bcrypt';
 import nodemailer from 'nodemailer';
+import { MASTER_EMAIL } from '../middleware/planLimits.js';
 
 const router = express.Router();
+
+const USER_SELECT_FIELDS = `
+  id, name, email, photo_url as "photoURL", bio, plan, role,
+  storage_used_bytes as "storageUsedBytes",
+  notif_email as "notifEmail", notif_data_alerts as "notifDataAlerts", 
+  notif_report_schedule as "notifReportSchedule", theme, language
+`;
+
+function formatUserResponse(row) {
+  const isMaster = row.role === 'master' || row.email?.toLowerCase() === MASTER_EMAIL;
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    photoURL: row.photoURL,
+    plan: isMaster ? 'pro' : (row.plan || 'basic'),
+    role: isMaster ? 'master' : (row.role || 'user'),
+    storageUsedBytes: Number(row.storageUsedBytes || 0),
+    bio: row.bio,
+    notifEmail: row.notifEmail,
+    notifDataAlerts: row.notifDataAlerts,
+    notifReportSchedule: row.notifReportSchedule,
+    theme: row.theme,
+    language: row.language,
+  };
+}
 
 // Utilities and Configurations
 const transporter = nodemailer.createTransport({
@@ -23,11 +50,11 @@ const transporter = nodemailer.createTransport({
 // In-memory store for OTPs: { email: { otp: string, expiresAt: number, type?: string } }
 const otpStore = new Map();
 
-// Multer Storage Configuration
+// Multer Storage Configuration (Avatars isolated in uploads/avatars)
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    const dir = './uploads';
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir);
+    const dir = './uploads/avatars';
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     cb(null, dir);
   },
   filename: (req, file, cb) => {
@@ -51,16 +78,13 @@ const upload = multer({
 router.get('/me', authenticateToken, async (req, res) => {
   try {
     const result = await query(
-      `SELECT id, name, email, photo_url as "photoURL", bio, plan,
-       notif_email as "notifEmail", notif_data_alerts as "notifDataAlerts", 
-       notif_report_schedule as "notifReportSchedule", theme, language 
-       FROM users WHERE id = $1`, 
+      `SELECT ${USER_SELECT_FIELDS} FROM users WHERE id = $1`, 
       [req.user.id]
     );
     if (result.rows.length === 0) {
       return res.status(404).json({ error: 'User not found' });
     }
-    res.json(result.rows[0]);
+    res.json(formatUserResponse(result.rows[0]));
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch user profile' });
   }
@@ -110,7 +134,7 @@ router.put('/settings', authenticateToken, async (req, res) => {
 router.post('/avatar', authenticateToken, upload.single('avatar'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
   
-  const photoUrl = `${req.protocol}://${req.get('host')}/uploads/${req.file.filename}`;
+  const photoUrl = `${req.protocol}://${req.get('host')}/uploads/avatars/${req.file.filename}`;
   
   try {
     await query('UPDATE users SET photo_url = $1 WHERE id = $2', [photoUrl, req.user.id]);
@@ -219,34 +243,40 @@ router.post('/firebase', async (req, res) => {
 
     const { email, name, uid, picture } = decodedToken;
     const displayName = name || email.split('@')[0];
+    const isMasterAccount = email.toLowerCase() === MASTER_EMAIL;
 
     // Check if user exists in PostgreSQL
     let result = await query('SELECT * FROM users WHERE email = $1', [email]);
     let user;
 
     if (result.rows.length === 0) {
-      // Create new user with photo
+      // Create new user: basic plan by default unless master
       result = await query(
-        'INSERT INTO users (name, email, password_hash, firebase_uid, photo_url) VALUES ($1, $2, $3, $4, $5) RETURNING id, name, email, photo_url as "photoURL"',
-        [displayName, email, `FIREBASE_${uid}`, uid, picture]
+        `INSERT INTO users (name, email, password_hash, firebase_uid, photo_url, plan, role)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING ${USER_SELECT_FIELDS}`,
+        [displayName, email, `FIREBASE_${uid}`, uid, picture, isMasterAccount ? 'pro' : 'basic', isMasterAccount ? 'master' : 'user']
       );
     } else {
-        // Update name/photo if they've changed and migration if needed
+        // Update firebase_uid/photo if needed; ensure master account keeps master role & pro plan
         await query(
-          'UPDATE users SET password_hash = CASE WHEN password_hash NOT LIKE $1 THEN $1 ELSE password_hash END, firebase_uid = COALESCE(firebase_uid, $2), photo_url = COALESCE(photo_url, $3) WHERE email = $4',
-          [`FIREBASE_${uid}`, uid, picture, email]
+          `UPDATE users SET
+            password_hash = CASE WHEN password_hash NOT LIKE $1 THEN $1 ELSE password_hash END,
+            firebase_uid = COALESCE(firebase_uid, $2),
+            photo_url = COALESCE(photo_url, $3),
+            role = CASE WHEN LOWER(email) = $5 THEN 'master' ELSE COALESCE(role, 'user') END,
+            plan = CASE WHEN LOWER(email) = $5 THEN 'pro' ELSE COALESCE(plan, 'basic') END
+           WHERE email = $4`,
+          [`FIREBASE_${uid}`, uid, picture, email, MASTER_EMAIL]
         );
         // Refetch to get updated data
         result = await query(
-          `SELECT id, name, email, photo_url as "photoURL", bio, plan,
-           notif_email as "notifEmail", notif_data_alerts as "notifDataAlerts", 
-           notif_report_schedule as "notifReportSchedule", theme, language 
-           FROM users WHERE email = $1`, 
+          `SELECT ${USER_SELECT_FIELDS} FROM users WHERE email = $1`, 
           [email]
         );
     }
 
-    user = result.rows[0];
+    user = formatUserResponse(result.rows[0]);
 
     // Generate our standard JWT Session Token
     const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET, { expiresIn: '14d' });
@@ -254,19 +284,7 @@ router.post('/firebase', async (req, res) => {
     res.json({
         success: true,
         token,
-        user: {
-            id: user.id,
-            name: user.name,
-            email: user.email,
-            photoURL: user.photoURL,
-            plan: user.plan,
-            bio: user.bio,
-            notifEmail: user.notifEmail,
-            notifDataAlerts: user.notifDataAlerts,
-            notifReportSchedule: user.notifReportSchedule,
-            theme: user.theme,
-            language: user.language
-        }
+        user
     });
 
   } catch (error) {
@@ -353,20 +371,24 @@ router.post('/verify-otp', async (req, res) => {
     otpStore.delete(email);
     
     // 3. Create or update user in Postgres
+    const isMasterAccount = email.toLowerCase() === MASTER_EMAIL;
     let result = await query('SELECT * FROM users WHERE email = $1', [email]);
     let user;
     if (result.rows.length === 0) {
       const displayName = userRecord.displayName || email.split('@')[0];
       result = await query(
-        'INSERT INTO users (name, email, password_hash, firebase_uid) VALUES ($1, $2, $3, $4) RETURNING id, name, email',
-        [displayName, email, `FIREBASE_${userRecord.uid}`, userRecord.uid]
+        `INSERT INTO users (name, email, password_hash, firebase_uid, plan, role)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING ${USER_SELECT_FIELDS}`,
+        [displayName, email, `FIREBASE_${userRecord.uid}`, userRecord.uid, isMasterAccount ? 'pro' : 'basic', isMasterAccount ? 'master' : 'user']
       );
     } else {
         if(!result.rows[0].password_hash.startsWith('FIREBASE_')) {
              await query('UPDATE users SET password_hash = $1, firebase_uid = $2 WHERE email = $3', [`FIREBASE_${userRecord.uid}`, userRecord.uid, email]);
         }
+        result = await query(`SELECT ${USER_SELECT_FIELDS} FROM users WHERE email = $1`, [email]);
     }
-    user = result.rows[0];
+    user = formatUserResponse(result.rows[0]);
     
     // 4. Issue standard JWT
     const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET, { expiresIn: '14d' });
@@ -374,7 +396,7 @@ router.post('/verify-otp', async (req, res) => {
     res.json({
         success: true,
         token,
-        user: { id: user.id, name: user.name, email: user.email }
+        user
     });
 
   } catch (error) {
@@ -466,6 +488,70 @@ router.post('/verify-reset-password', async (req, res) => {
   } catch (error) {
     console.error('Verify Reset Password Error:', error);
     res.status(500).json({ error: 'Failed to reset password', details: error.message });
+  }
+});
+
+/**
+ * Direct Email/Password Login (Fallback for non-Firebase login calls)
+ */
+router.post('/login', async (req, res) => {
+  const { email, password } = req.body;
+  if (!email || !password) {
+    return res.status(400).json({ error: 'Email and password are required' });
+  }
+  try {
+    const result = await query('SELECT * FROM users WHERE email = $1', [email]);
+    if (result.rows.length === 0) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+    const row = result.rows[0];
+    if (!row.password_hash || row.password_hash.startsWith('FIREBASE_')) {
+      return res.status(400).json({ error: 'Please sign in using your email/password or Google account.' });
+    }
+    const valid = await bcrypt.compare(password, row.password_hash);
+    if (!valid) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+    const fullRes = await query(`SELECT ${USER_SELECT_FIELDS} FROM users WHERE id = $1`, [row.id]);
+    const user = formatUserResponse(fullRes.rows[0]);
+    const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET, { expiresIn: '14d' });
+    res.json({ success: true, token, user });
+  } catch (err) {
+    console.error('Direct Login Error:', err);
+    res.status(500).json({ error: 'Login failed' });
+  }
+});
+
+/**
+ * Direct Email/Password Register (Fallback for non-Firebase register calls)
+ */
+router.post('/register', async (req, res) => {
+  const { name, email, password } = req.body;
+  if (!name || !email || !password) {
+    return res.status(400).json({ error: 'Name, email, and password are required' });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  }
+  try {
+    const existing = await query('SELECT id FROM users WHERE email = $1', [email]);
+    if (existing.rows.length > 0) {
+      return res.status(409).json({ error: 'This email is already registered.' });
+    }
+    const hash = await bcrypt.hash(password, 10);
+    const isMasterAccount = email.toLowerCase() === MASTER_EMAIL;
+    const result = await query(
+      `INSERT INTO users (name, email, password_hash, plan, role)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING ${USER_SELECT_FIELDS}`,
+      [name, email, hash, isMasterAccount ? 'pro' : 'basic', isMasterAccount ? 'master' : 'user']
+    );
+    const user = formatUserResponse(result.rows[0]);
+    const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET, { expiresIn: '14d' });
+    res.status(201).json({ success: true, token, user });
+  } catch (err) {
+    console.error('Direct Register Error:', err);
+    res.status(500).json({ error: 'Registration failed' });
   }
 });
 

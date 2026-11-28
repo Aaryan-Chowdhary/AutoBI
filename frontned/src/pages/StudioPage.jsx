@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import { api } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { useDatasets } from '../context/DatasetContext';
 import { toPng } from 'html-to-image';
 import { 
@@ -56,6 +57,7 @@ function ToastContainer({ toasts }) {
 function StudioPage() {
   const { dashboardId } = useParams();
   const navigate = useNavigate();
+  const { isPro, isMaster } = useAuth();
   const { datasets } = useDatasets();
 
   const [dashboard, setDashboard]       = useState(null);
@@ -97,8 +99,8 @@ function StudioPage() {
         let resolvedName = null, fields = [];
 
         if (dbDash.dataset_id) {
-          let match = datasets.find(d => d.id === dbDash.dataset_id);
-          if (!match) { const all = await api('/datasets'); match = all.find(d => d.id === dbDash.dataset_id); }
+          let match = datasets.find(d => String(d.id) === String(dbDash.dataset_id));
+          if (!match) { const all = await api('/datasets'); match = all.find(d => String(d.id) === String(dbDash.dataset_id)); }
           if (match) {
             resolvedName = match.name;
             if (match.schema) {
@@ -112,9 +114,10 @@ function StudioPage() {
 
         if (!resolvedName && dbDash.name) {
           const base = dbDash.name.replace(/ ?[Dd]ashboard$/, '').trim();
-          for (const c of [base + '.csv', base, 'cleaned_' + base + '.csv']) {
-            try { const r = await fetch(`http://localhost:5000/uploads/${c}`, { method: 'HEAD' }); if (r.ok) { resolvedName = c; break; } } catch {}
-          }
+          const matchByName = datasets.find(d =>
+            d.name === base || d.name === base + '.csv' || d.name === 'cleaned_' + base + '.csv'
+          );
+          if (matchByName) resolvedName = matchByName.name;
         }
 
         if (!resolvedName && datasets.length > 0) {
@@ -325,6 +328,10 @@ function StudioPage() {
 
   // ── Export: JSON ─────────────────────────────────────────────────
   const exportJSON = () => {
+    if (!isPro && !isMaster) {
+      showToast('Exporting dashboards is a Pro feature. Upgrade in Settings → Plan.', 'warn');
+      return;
+    }
     const payload = { dashboardName: dashboard?.name, exportedAt: new Date().toISOString(), canvasElements };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -336,6 +343,10 @@ function StudioPage() {
 
   // ── Export: PNG ──────────────────────────────────────────────────
   const exportPNG = async () => {
+    if (!isPro && !isMaster) {
+      showToast('Exporting dashboards is a Pro feature. Upgrade in Settings → Plan.', 'warn');
+      return;
+    }
     const node = previewRef.current || canvasRef.current;
     if (!node) return;
     showToast('Generating PNG...', 'info');

@@ -1,5 +1,5 @@
 // Simple fetch wrapper to automatically handle headers and JSON response
-const API_URL = 'http://localhost:5000/api';
+export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
 export const api = async (endpoint, options = {}) => {
   const token = localStorage.getItem('autobi_token');

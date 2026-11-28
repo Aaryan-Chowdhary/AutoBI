@@ -16,12 +16,14 @@ import { api } from '../../lib/api';
 
 function UploadingStep({ file, fileName, fileSize, onUploadComplete }) {
   const [progress, setProgress] = useState(0);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     let isCancelled = false;
     
     const startUpload = async () => {
       try {
+        setErrorMsg('');
         const formData = new FormData();
         formData.append('file', file);
         
@@ -39,14 +41,28 @@ function UploadingStep({ file, fileName, fileSize, onUploadComplete }) {
         }
       } catch (err) {
         console.error('Upload failed', err);
-        // Fallback or error state could be handled here
-        if (!isCancelled) setProgress(0);
+        if (!isCancelled) {
+          setProgress(0);
+          setErrorMsg(err.message || 'Upload failed. Please check your plan limits or try again.');
+        }
       }
     };
 
     startUpload();
     return () => { isCancelled = true; };
   }, [file, onUploadComplete]);
+
+  if (errorMsg) {
+    return (
+      <div className="py-6 flex flex-col items-center text-center">
+        <div className="w-16 h-16 rounded-2xl bg-red-50 flex items-center justify-center mb-4">
+          <span className="material-symbols-outlined text-3xl text-red-500">error</span>
+        </div>
+        <h3 className="text-base font-bold text-gray-800 mb-1">Upload Blocked</h3>
+        <p className="text-xs text-red-600 max-w-xs mb-4">{errorMsg}</p>
+      </div>
+    );
+  }
 
   return (
     <div className="py-6 flex flex-col items-center">

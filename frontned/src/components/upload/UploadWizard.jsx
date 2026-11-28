@@ -22,6 +22,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useDatasets } from '../../context/DatasetContext';
+import { API_URL } from '../../lib/api';
 import FileSelectStep from './FileSelectStep';
 import UploadingStep from './UploadingStep';
 import CleaningStep from './CleaningStep';
@@ -42,7 +43,7 @@ function getFileExtension(fileName) {
 
 function UploadWizard({ isOpen, onClose, mode = 'raw' }) {
   const navigate = useNavigate();
-  const { addDataset } = useDatasets();
+  const { fetchDatasets } = useDatasets();
 
   // ─── State ──────────────────────────────────────────────────
   const [step, setStep] = useState('select');
@@ -81,47 +82,32 @@ function UploadWizard({ isOpen, onClose, mode = 'raw' }) {
       // Raw data: proceed to cleaning
       setStep('cleaning');
     } else {
-      // Cleaned data: save to datasets and go straight to dashboard generation
-      if (selectedFile && !datasetSavedRef.current) {
-        datasetSavedRef.current = true; // Prevent duplicate saves
-        addDataset({
-          name: selectedFile.name,
-          fileType: getFileExtension(selectedFile.name),
-          status: 'cleaned',
-          uploadType: 'cleaned', // Distinguish: user uploaded pre-cleaned data
-          records: '—',
-          size: formatFileSize(selectedFile.size),
-        });
+      // Cleaned data: refresh user's datasets from server and go straight to dashboard generation
+      if (!datasetSavedRef.current) {
+        datasetSavedRef.current = true;
+        fetchDatasets();
       }
       setStep('generating');
     }
-  }, [mode, selectedFile, addDataset]);
+  }, [mode, fetchDatasets]);
 
   /** Step 3 → 4: Cleaning finished (raw mode only) */
   const handleCleaningComplete = useCallback((stats) => {
     setCleaningStats(stats);
 
-    // Save the cleaned dataset to context (with guard against double-fire)
-    if (selectedFile && !datasetSavedRef.current) {
-      datasetSavedRef.current = true; // Prevent duplicate saves
-      addDataset({
-        name: selectedFile.name,
-        fileType: getFileExtension(selectedFile.name),
-        status: 'cleaned',
-        uploadType: 'raw', // Distinguish: was raw, AI cleaned it
-        records: '—',
-        size: formatFileSize(selectedFile.size),
-      });
+    if (!datasetSavedRef.current) {
+      datasetSavedRef.current = true;
+      fetchDatasets();
     }
 
     setStep('choice');
-  }, [selectedFile, addDataset]);
+  }, [fetchDatasets]);
 
   /** Step 4 → Download: User wants to download cleaned file */
   const handleDownload = async () => {
     try {
       const token = localStorage.getItem('autobi_token');
-      const response = await fetch(`http://localhost:5000/api/datasets/${uploadedDatasetId}/download`, {
+      const response = await fetch(`${API_URL}/datasets/${uploadedDatasetId}/download`, {
         headers: { 'Authorization': `Bearer ${token}` },
       });
 
@@ -217,8 +203,8 @@ function UploadWizard({ isOpen, onClose, mode = 'raw' }) {
             </div>
           </div>
 
-          {/* Close button — only on select & choice steps */}
-          {(step === 'select' || step === 'choice') && (
+          {/* Close button — on select, uploading, & choice steps */}
+          {(step === 'select' || step === 'uploading' || step === 'choice') && (
             <button
               onClick={onClose}
               className="w-8 h-8 flex items-center justify-center hover:bg-gray-50 rounded-full transition-colors"

@@ -69,8 +69,16 @@ export function DatasetProvider({ children }) {
   };
 
   useEffect(() => {
-    fetchDatasets();
-  }, [user]);
+    setDatasets([]);
+    if (user?.id) {
+      fetchDatasets();
+    }
+  }, [user?.id]);
+
+  const deleteDataset = async (id) => {
+    await api(`/datasets/${id}`, { method: 'DELETE' });
+    setDatasets((prev) => prev.filter((d) => d.id !== id));
+  };
 
   /**
    * Add a new dataset to the list.
@@ -107,7 +115,7 @@ export function DatasetProvider({ children }) {
   const datasetCount = datasets.length;
 
   return (
-    <DatasetContext.Provider value={{ datasets, addDataset, fetchDatasets, datasetCount }}>
+    <DatasetContext.Provider value={{ datasets, addDataset, fetchDatasets, deleteDataset, datasetCount }}>
       {children}
     </DatasetContext.Provider>
   );

@@ -65,7 +65,7 @@ const thumbnailMap = {
 };
 
 function HomePage() {
-  const { user, isAdmin } = useAuth();
+  const { user, isPro, isMaster } = useAuth();
   const { datasets } = useDatasets();
   const navigate = useNavigate();
   const [dbDashboards, setDbDashboards] = React.useState([]);
@@ -143,7 +143,7 @@ function HomePage() {
       navigate(`/studio/${newDash.id}`);
     } catch (err) {
       console.error('Failed to create dashboard:', err);
-      alert('Failed to create dashboard. Please try again.');
+      alert(err.message || 'Failed to create dashboard. Please try again.');
     } finally {
       setCreateLoading(false);
     }
@@ -166,7 +166,7 @@ function HomePage() {
             {[
               { label: 'Total Dashboards', value: dbDashboards.length.toString(), icon: 'dashboard', color: 'from-blue-500 to-blue-600' },
               { label: 'Available Datasets', value: datasets.length.toString(), icon: 'database', color: 'from-emerald-500 to-emerald-600' },
-              { label: 'Plan', value: isAdmin ? 'Pro Plan' : 'Basic Plan', icon: 'workspace_premium', color: 'from-violet-500 to-violet-600' },
+              { label: 'Plan', value: isMaster ? 'Master (Full Access)' : isPro ? 'Pro Plan' : 'Basic Plan', icon: 'workspace_premium', color: 'from-violet-500 to-violet-600' },
               { label: 'Last Updated', value: currentSessionTimestamp, icon: 'schedule', color: 'from-amber-500 to-orange-500' },
             ].map((stat) => (
               <div

@@ -6,25 +6,45 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { parse } from 'csv-parse/sync';
 import alasql from 'alasql';
+import { query as dbQuery } from '../db.js';
+import { authenticateToken } from '../middleware/auth.js';
+import { checkAiLimit } from '../middleware/planLimits.js';
+import { getUserUploadDir } from './datasets.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const router = express.Router();
 
+// ─── Helper: Resolve Dataset Path Strictly Owned by User ──────────────
+async function resolveUserDatasetPath(userId, datasetName) {
+  if (!datasetName) return null;
+  const cleanName = datasetName.trim();
+  const withCsv = cleanName.toLowerCase().endsWith('.csv') ? cleanName : `${cleanName}.csv`;
+
+  const result = await dbQuery(
+    `SELECT stored_filename FROM datasets
+     WHERE owner_id = $1 AND (name = $2 OR name = $3 OR original_filename = $2 OR original_filename = $3)
+     ORDER BY created_at DESC LIMIT 1`,
+    [userId, cleanName, withCsv]
+  );
+
+  if (result.rows.length === 0) return null;
+
+  const filePath = path.join(getUserUploadDir(userId), result.rows[0].stored_filename);
+  return fs.existsSync(filePath) ? filePath : null;
+}
+
 // ─── GET /api/ai/schema?datasetName=xxx ──────────────────────────────
-// Returns column names + inferred types from a CSV file on disk.
-// Used as fallback when DB schema is missing.
-router.get('/schema', (req, res) => {
+// Returns column names + inferred types from a CSV file owned by the user.
+router.get('/schema', authenticateToken, async (req, res) => {
   try {
     const { datasetName } = req.query;
     if (!datasetName) return res.status(400).json({ error: 'datasetName required' });
 
-    let filePath = path.join(__dirname, '../uploads', datasetName);
-    if (!fs.existsSync(filePath)) {
-      const withCsv = path.join(__dirname, '../uploads', datasetName + '.csv');
-      if (fs.existsSync(withCsv)) filePath = withCsv;
-      else return res.status(404).json({ error: 'Dataset file not found' });
+    const filePath = await resolveUserDatasetPath(req.user.id, datasetName);
+    if (!filePath) {
+      return res.status(404).json({ error: 'Dataset file not found for your account' });
     }
 
     const { schema, sampleData } = extractSchemaAndData(filePath);
@@ -101,16 +121,16 @@ async function generateAIContent(prompt) {
 }
 
 // ─── POST /api/ai/suggest (Single Chart) ─────────────────────────────
-router.post('/suggest', async (req, res) => {
+router.post('/suggest', authenticateToken, checkAiLimit, async (req, res) => {
   try {
     const { datasetName, prompt } = req.body;
     
     if (!datasetName) return res.status(400).json({ error: 'datasetName required' });
     
-    // Find the file
-    const filePath = path.join(__dirname, '../uploads', datasetName);
-    if (!fs.existsSync(filePath)) {
-      return res.status(404).json({ error: 'Dataset file not found on disk' });
+    // Find the file strictly owned by this user
+    const filePath = await resolveUserDatasetPath(req.user.id, datasetName);
+    if (!filePath) {
+      return res.status(404).json({ error: 'Dataset file not found for your account' });
     }
 
     // Extract Schema
@@ -174,21 +194,15 @@ router.post('/suggest', async (req, res) => {
 });
 
 // ─── POST /api/ai/auto-dashboard (Full Professional Dashboard) ───────
-router.post('/auto-dashboard', async (req, res) => {
+router.post('/auto-dashboard', authenticateToken, checkAiLimit, async (req, res) => {
   try {
     const { datasetName } = req.body;
     
     if (!datasetName) return res.status(400).json({ error: 'datasetName required' });
 
-    // Resolve actual file path — try exact name, then with .csv appended
-    let filePath = path.join(__dirname, '../uploads', datasetName);
-    if (!fs.existsSync(filePath)) {
-      const withCsv = path.join(__dirname, '../uploads', datasetName + '.csv');
-      if (fs.existsSync(withCsv)) {
-        filePath = withCsv;
-      } else {
-        return res.status(404).json({ error: `Dataset file not found: "${datasetName}". Make sure the file is in uploads/.` });
-      }
+    const filePath = await resolveUserDatasetPath(req.user.id, datasetName);
+    if (!filePath) {
+      return res.status(404).json({ error: `Dataset file not found for your account: "${datasetName}".` });
     }
 
     const { schema, sampleData, fullCsvString } = extractSchemaAndData(filePath);
@@ -322,17 +336,17 @@ Return EXACTLY 6 items in the array.
 });
 
 // ─── POST /api/ai/chat (RAG Chat with Dataset) ──────────────────────
-router.post('/chat', async (req, res) => {
+router.post('/chat', authenticateToken, checkAiLimit, async (req, res) => {
   try {
     const { datasetName, question } = req.body;
 
     if (!datasetName) return res.status(400).json({ error: 'datasetName required' });
     if (!question) return res.status(400).json({ error: 'question required' });
 
-    // Find the file
-    const filePath = path.join(__dirname, '../uploads', datasetName);
-    if (!fs.existsSync(filePath)) {
-      return res.status(404).json({ error: 'Dataset file not found on disk' });
+    // Find the file strictly owned by this user
+    const filePath = await resolveUserDatasetPath(req.user.id, datasetName);
+    if (!filePath) {
+      return res.status(404).json({ error: 'Dataset file not found for your account' });
     }
 
     const { schema, sampleData, fullCsvString } = extractSchemaAndData(filePath);
@@ -414,16 +428,14 @@ Answer:
 });
 
 // ─── POST /api/ai/query (Direct ALASQL aggregation, no LLM) ─────────
-router.post('/query', async (req, res) => {
+router.post('/query', authenticateToken, async (req, res) => {
   try {
     const { datasetName, chartType, xAxis, yAxis, aggregation = 'SUM' } = req.body;
     if (!datasetName) return res.status(400).json({ error: 'datasetName required' });
 
-    let filePath = path.join(__dirname, '../uploads', datasetName);
-    if (!fs.existsSync(filePath)) {
-      const withCsv = path.join(__dirname, '../uploads', datasetName + '.csv');
-      if (fs.existsSync(withCsv)) filePath = withCsv;
-      else return res.status(404).json({ error: 'Dataset file not found' });
+    const filePath = await resolveUserDatasetPath(req.user.id, datasetName);
+    if (!filePath) {
+      return res.status(404).json({ error: 'Dataset file not found for your account' });
     }
 
     const { fullCsvString } = extractSchemaAndData(filePath);
@@ -451,7 +463,7 @@ router.post('/query', async (req, res) => {
 
 // ─── POST /api/ai/chart-insights (selected visual insight) ──────────
 
-router.post('/chart-insights', async (req, res) => {
+router.post('/chart-insights', authenticateToken, checkAiLimit, async (req, res) => {
   try {
     const { chartType, title, data, xAxis, yAxis } = req.body;
 

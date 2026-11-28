@@ -1,6 +1,7 @@
 import express from 'express';
 import { query } from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
+import { checkDashboardLimit } from '../middleware/planLimits.js';
 
 const router = express.Router();
 
@@ -33,10 +34,19 @@ router.get('/:id', authenticateToken, async (req, res) => {
   }
 });
 
-// Create new dashboard
-router.post('/', authenticateToken, async (req, res) => {
+// Create new dashboard (enforces plan dashboard limit & verifies dataset ownership)
+router.post('/', authenticateToken, checkDashboardLimit, async (req, res) => {
   try {
     const { name, dataset_id, layout_json = [], visuals_json = [] } = req.body;
+
+    // If a numeric dataset_id is passed, verify it belongs to the user
+    if (dataset_id && !isNaN(Number(dataset_id))) {
+      const dsCheck = await query('SELECT id FROM datasets WHERE id = $1 AND owner_id = $2', [Number(dataset_id), req.user.id]);
+      if (dsCheck.rows.length === 0) {
+        return res.status(403).json({ error: 'You do not have access to this dataset.' });
+      }
+    }
+
     const result = await query(
       `INSERT INTO dashboards (name, dataset_id, layout_json, visuals_json, owner_id) 
        VALUES ($1, $2, $3, $4, $5) RETURNING *`,

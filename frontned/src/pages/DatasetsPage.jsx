@@ -28,7 +28,7 @@ function ActionButton({ dataset, status }) {
       navigate(`/studio/${dbDashboard.id}`);
     } catch (error) {
       console.error('Failed to create dashboard', error);
-      alert('Failed to start new dashboard. Please try again.');
+      alert(error.message || 'Failed to start new dashboard. Please try again.');
     }
   };
 
@@ -47,8 +47,8 @@ function ActionButton({ dataset, status }) {
 }
 
 function DatasetsPage() {
-  const { user, isAdmin } = useAuth();
-  const { datasets } = useDatasets();
+  const { user, isAdmin, isPro, isMaster } = useAuth();
+  const { datasets, deleteDataset } = useDatasets();
   const displayName = user?.name || 'Alex Rivera';
   const displayRole = user?.role === 'admin' ? 'Lead Analyst' : 'Lead Analyst';
   const displayInitials = user?.initials || 'AR';
@@ -225,9 +225,22 @@ function DatasetsPage() {
 
                       {/* Actions */}
                       <div className="flex items-center justify-end gap-3 text-primary">
-                        <button className="hover:opacity-70 transition-opacity"><span className="material-symbols-outlined text-[20px] mt-1">visibility</span></button>
                         <ActionButton dataset={dataset} status={dataset.status} />
-                        <button className="hover:opacity-70 transition-opacity"><span className="material-symbols-outlined text-[20px] mt-1 text-gray-400">edit_square</span></button>
+                        <button
+                          onClick={async () => {
+                            if (window.confirm(`Delete "${dataset.name}"?`)) {
+                              try {
+                                await deleteDataset(dataset.id);
+                              } catch (e) {
+                                alert(e.message || 'Failed to delete dataset');
+                              }
+                            }
+                          }}
+                          title="Delete dataset"
+                          className="hover:text-red-500 text-gray-400 transition-colors"
+                        >
+                          <span className="material-symbols-outlined text-[20px] mt-1">delete</span>
+                        </button>
                       </div>
                     </div>
                   );

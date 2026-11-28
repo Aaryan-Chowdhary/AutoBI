@@ -2,9 +2,11 @@ import React, { useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import TopBar from '../components/TopBar';
-import { api } from '../lib/api';
+import { api, API_URL } from '../lib/api';
+import { useDatasets } from '../context/DatasetContext';
 
 function UploadPage() {
+  const { fetchDatasets } = useDatasets();
   const [file, setFile] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
   const [uploadState, setUploadState] = useState('idle'); // 'idle', 'processing', 'done', 'error'
@@ -62,23 +64,22 @@ function UploadPage() {
     formData.append('file', file);
 
     try {
-      const response = await fetch('http://localhost:5000/api/upload', {
+      const data = await api('/upload', {
         method: 'POST',
         body: formData,
       });
 
-      const data = await response.json();
-
-      if (response.ok && data.success) {
+      if (data?.success) {
         setResult(data);
         setUploadState('done');
+        fetchDatasets();
       } else {
-        setErrorMsg(data.message || 'Error cleaning data.');
+        setErrorMsg(data?.message || data?.error || 'Error cleaning data.');
         setUploadState('error');
       }
     } catch (err) {
       console.error(err);
-      setErrorMsg('Failed to connect to the server.');
+      setErrorMsg(err.message || 'Failed to connect to the server.');
       setUploadState('error');
     }
   };
@@ -256,22 +257,37 @@ function UploadPage() {
                   </div>
                 )}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <a 
-                    href={`http://localhost:5000${result?.downloadUrl}`}
-                    download
+                  <button
+                    onClick={async () => {
+                      try {
+                        const token = localStorage.getItem('autobi_token');
+                        const res = await fetch(`${API_URL}/datasets/${result?.datasetId}/download`, {
+                          headers: { Authorization: `Bearer ${token}` },
+                        });
+                        if (!res.ok) throw new Error('Download failed');
+                        const blob = await res.blob();
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = result?.datasetName || `cleaned_${file?.name || 'dataset.csv'}`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      } catch (err) {
+                        alert(err.message || 'Failed to download dataset');
+                      }
+                    }}
                     className="flex flex-col items-center p-4 bg-white border border-gray-200 rounded-xl hover:border-primary hover:shadow-md transition-all group"
                   >
                     <span className="material-symbols-outlined text-2xl text-gray-400 group-hover:text-primary mb-1.5 transition-colors">download</span>
                     <span className="text-sm font-bold text-gray-800">Download Dataset</span>
                     <span className="text-[11px] text-gray-400">Get the clean CSV file</span>
-                  </a>
+                  </button>
                   
                   <button 
                     onClick={async () => {
                       setMakingDashboard(true);
                       try {
-                        // Get the cleaned file name from the download URL
-                        const cleanedFileName = result?.downloadUrl?.split('/').pop() || file?.name;
+                        const cleanedFileName = result?.datasetName || file?.name;
                         
                         // Step 1: Call AI to auto-generate dashboard charts
                         const aiRes = await api('/ai/auto-dashboard', {
@@ -288,7 +304,7 @@ function UploadPage() {
                           headers: { 'Content-Type': 'application/json' },
                           body: JSON.stringify({
                             name: aiRes.dashboardName || `${cleanedFileName} Dashboard`,
-                            dataset_id: null,
+                            dataset_id: result?.datasetId || null,
                             layout_json: [],
                             visuals_json: aiRes.canvasElements
                           })
